@@ -48,7 +48,8 @@ Read the [Privacy Policy](PRIVACY_POLICY.md) for information about how the app h
 
 ## Android validation and signing
 
-Pull requests and main branch builds run Flutter analysis, unit and widget tests,
+CI uses Flutter 3.24.5 with the committed lockfile. Pull requests and main
+branch builds run Flutter analysis, unit and widget tests,
 a debug APK build and a negative signing check. These checks need no upload key.
 For local release builds, keep the upload keystore and `android/key.properties`
 private. Release builds always require signing.
