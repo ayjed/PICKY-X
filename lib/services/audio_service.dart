@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'local_preferences_service.dart';
 
@@ -27,27 +29,57 @@ class AudioService {
     }
   }
 
-  /// Mismatch audio and double-tap haptic feedback
-  Future<void> playMismatch() async {
+  int _pattern = 0;
+  Timer? _delay;
+  Completer<void>? _pending;
+
+  /// Stop queued pulses and let any awaiting game callback check its session.
+  void cancelFeedback() {
+    _pattern++;
+    _delay?.cancel();
+    _delay = null;
+    _pending?.complete();
+    _pending = null;
+  }
+
+  Future<void> _playPattern(
+    Duration gap,
+    List<Future<void> Function()> pulses,
+  ) async {
+    cancelFeedback();
+    final pattern = _pattern;
     try {
-      await HapticFeedback.lightImpact();
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      await HapticFeedback.lightImpact();
+      for (var i = 0; i < pulses.length; i++) {
+        if (i > 0) {
+          final pending = Completer<void>();
+          _pending = pending;
+          _delay = Timer(gap, () {
+            _pending = null;
+            _delay = null;
+            pending.complete();
+          });
+          await pending.future;
+          if (pattern != _pattern) return;
+        }
+        await pulses[i]();
+        if (pattern != _pattern) return;
+      }
     } catch (_) {
       // Haptics unavailable on device, ignore
     }
   }
 
-  /// Victory fanfare audio and celebratory vibration
-  Future<void> playWin() async {
-    try {
-      await HapticFeedback.heavyImpact();
-      await Future<void>.delayed(const Duration(milliseconds: 150));
-      await HapticFeedback.mediumImpact();
-      await Future<void>.delayed(const Duration(milliseconds: 150));
-      await HapticFeedback.heavyImpact();
-    } catch (_) {
-      // Haptics unavailable on device, ignore
-    }
-  }
+  Future<void> playMismatch() => _playPattern(
+        const Duration(milliseconds: 100),
+        [HapticFeedback.lightImpact, HapticFeedback.lightImpact],
+      );
+
+  Future<void> playWin() => _playPattern(
+        const Duration(milliseconds: 150),
+        [
+          HapticFeedback.heavyImpact,
+          HapticFeedback.mediumImpact,
+          HapticFeedback.heavyImpact,
+        ],
+      );
 }
