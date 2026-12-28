@@ -57,8 +57,14 @@ class _GameScreenState extends State<GameScreen> {
     );
   }
 
+  void _restart() {
+    _audioService.cancelFeedback();
+    _controller.resetGame();
+  }
+
   @override
   void dispose() {
+    _audioService.cancelFeedback();
     _controller.dispose();
     super.dispose();
   }
@@ -117,7 +123,7 @@ class _GameScreenState extends State<GameScreen> {
           Navigator.of(ctx).pop();
           _dialogActive = false;
           if (widget.lifeService?.consumeLife() ?? true) {
-            _controller.resetGame();
+            _restart();
           } else {
             Navigator.of(context).pop();
           }
@@ -132,16 +138,19 @@ class _GameScreenState extends State<GameScreen> {
   }
 
   void _onGameWin() async {
+    final session = _controller.sessionId;
+    final completed = _controller.state;
     await _audioService.playWin();
-    if (!mounted) return;
+    if (!mounted || session != _controller.sessionId) return;
 
     if (widget.level != null && widget.progressService != null) {
       // Campaign Level Mode Victory
       final lvl = widget.level!;
-      final movesLeft = _controller.movesRemaining;
+      final movesLeft = completed.movesRemaining;
       final stars = lvl.calculateStars(movesLeft);
-      final score = 1000 + (movesLeft * 100) - (_controller.elapsedSeconds * 5);
+      final score = 1000 + (movesLeft * 100) - (completed.elapsedSeconds * 5);
 
+      final wallet = widget.walletService;
       await widget.progressService!.recordLevelCompletion(
         levelId: lvl.id,
         stars: stars,
@@ -150,10 +159,10 @@ class _GameScreenState extends State<GameScreen> {
 
       final earnedCoins = lvl.rewardCoins;
       final earnedGems = lvl.rewardGems;
-      widget.walletService?.addCoins(earnedCoins);
-      widget.walletService?.addGems(earnedGems);
+      wallet?.addCoins(earnedCoins);
+      wallet?.addGems(earnedGems);
 
-      if (!mounted) return;
+      if (!mounted || session != _controller.sessionId) return;
       _dialogActive = true;
       await showDialog(
         context: context,
@@ -187,16 +196,16 @@ class _GameScreenState extends State<GameScreen> {
     } else {
       // Classic Arcade Mode
       final result = await widget.prefsService.recordGameResult(
-        moves: _controller.moves,
-        timeSeconds: _controller.elapsedSeconds,
+        moves: completed.moves,
+        timeSeconds: completed.elapsedSeconds,
       );
 
-      if (!mounted) return;
+      if (!mounted || session != _controller.sessionId) return;
       await Navigator.of(context).pushReplacement(
         MaterialPageRoute(
           builder: (context) => ResultScreen(
-            moves: _controller.moves,
-            elapsedSeconds: _controller.elapsedSeconds,
+            moves: completed.moves,
+            elapsedSeconds: completed.elapsedSeconds,
             bestMoves: widget.prefsService.bestMoves,
             bestTimeSeconds: widget.prefsService.bestTimeSeconds,
             isNewBestMoves: result.isNewBestMoves,
@@ -271,7 +280,7 @@ class _GameScreenState extends State<GameScreen> {
     final rows = widget.level?.gridRows ?? 4;
     final isCampaign = widget.level != null;
 
-    return Scaffold(
+    final screen = Scaffold(
       body: Container(
         decoration: const BoxDecoration(
           gradient: AppColors.backgroundGradient,
@@ -306,7 +315,7 @@ class _GameScreenState extends State<GameScreen> {
                         ),
                         IconButton(
                           icon: const Icon(Icons.refresh_rounded, color: AppColors.accentYellow, size: 28),
-                          onPressed: _controller.resetGame,
+                          onPressed: _restart,
                           tooltip: AppStrings.restart,
                         ),
                       ],
@@ -365,6 +374,14 @@ class _GameScreenState extends State<GameScreen> {
           ),
         ),
       ),
+    );
+    return PopScope<Object?>(
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) return;
+        _controller.endSession();
+        _audioService.cancelFeedback();
+      },
+      child: screen,
     );
   }
 

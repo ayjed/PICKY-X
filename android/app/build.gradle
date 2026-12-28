@@ -20,6 +20,33 @@ if (flutterVersionName == null) {
     flutterVersionName = "1.0.0"
 }
 
+def signing = new Properties()
+def propertiesFile = rootProject.file("key.properties")
+if (System.getenv("PICKYX_KEYSTORE")) {
+    signing.storeFile = System.getenv("PICKYX_KEYSTORE")
+    signing.storePassword = System.getenv("STORE_PASSWORD") ?: ""
+    signing.keyAlias = System.getenv("KEY_ALIAS") ?: ""
+    signing.keyPassword = System.getenv("KEY_PASSWORD") ?: ""
+} else if (propertiesFile.isFile()) {
+    propertiesFile.withInputStream { signing.load(it) }
+}
+
+// Configure debug builds without a production key. Guard both APK and bundle tasks.
+def verifyReleaseSigning = tasks.register("verifyReleaseSigning") {
+    doLast {
+        if (["storeFile", "storePassword", "keyAlias", "keyPassword"].any { !signing[it]?.trim() }
+                || !file(signing.storeFile).isFile()) {
+            throw new GradleException("Release builds require production signing credentials and the upload keystore.")
+        }
+    }
+}
+
+tasks.configureEach {
+    if (name in ["preReleaseBuild", "validateSigningRelease", "packageRelease", "signReleaseBundle"]) {
+        dependsOn verifyReleaseSigning
+    }
+}
+
 android {
     namespace "com.meshproject.pickyx"
     compileSdk 36
@@ -44,27 +71,18 @@ android {
 
     signingConfigs {
         release {
-            // Configured via key.properties when building signed production AAB
-            def keystorePropertiesFile = rootProject.file("key.properties")
-            if (keystorePropertiesFile.exists()) {
-                def keystoreProperties = new Properties()
-                keystorePropertiesFile.withInputStream { keystoreProperties.load(it) }
-                keyAlias keystoreProperties['keyAlias']
-                keyPassword keystoreProperties['keyPassword']
-                storeFile file(keystoreProperties['storeFile'])
-                storePassword keystoreProperties['storePassword']
+            keyAlias signing.keyAlias
+            keyPassword signing.keyPassword
+            if (signing.storeFile) {
+                storeFile file(signing.storeFile)
             }
+            storePassword signing.storePassword
         }
     }
 
     buildTypes {
         release {
-            def keystorePropertiesFile = rootProject.file("key.properties")
-            if (keystorePropertiesFile.exists()) {
-                signingConfig signingConfigs.release
-            } else {
-                throw new GradleException("Release builds require 'android/key.properties' and release keystore. Production release builds must not use debug signing.")
-            }
+            signingConfig signingConfigs.release
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'

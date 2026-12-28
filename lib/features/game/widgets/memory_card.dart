@@ -31,6 +31,8 @@ class MemoryCard extends StatelessWidget {
                   : 'Hidden Card ${index + 1}',
       button: !card.isMatched,
       child: GestureDetector(
+        // Keep the whole grid cell tappable while its image loads or flips.
+        behavior: HitTestBehavior.opaque,
         onTap: card.isMatched ? null : onTap,
         child: TweenAnimationBuilder<double>(
           tween: Tween<double>(begin: 0.0, end: isFaceUp ? 1.0 : 0.0),

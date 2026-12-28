@@ -46,6 +46,24 @@ Read the [Privacy Policy](PRIVACY_POLICY.md) for information about how the app h
 
    flutter run
 
+## Android validation and signing
+
+CI uses Flutter 3.24.5 with the committed lockfile. Pull requests and main
+branch builds run Flutter analysis, unit and widget tests,
+a debug APK build and a negative signing check. These checks need no upload key.
+For local release builds, keep the upload keystore and `android/key.properties`
+private. Release builds always require signing.
+
+Before enabling signed CI builds, protect version tags and configure the
+`production` environment with required reviewers, restricted tag access and
+environment-only secrets `KEYSTORE_BASE64`, `KEY_ALIAS`, `KEY_PASSWORD` and
+`STORE_PASSWORD`. Remove any repository-wide copies. Manually dispatch the
+workflow on an approved protected `v*` tag with `build_release` enabled.
+It uploads signed APK and AAB artifacts to the run without publishing them.
+
+This checkout has no native iOS runner. Native iOS packaging, real-device
+restart testing and haptic behaviour require separate verification.
+
 ## Developer
 
 Developed by Ayomiposi Akinwumi.

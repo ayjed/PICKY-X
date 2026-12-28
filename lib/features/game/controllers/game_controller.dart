@@ -22,6 +22,7 @@ class GameController extends ChangeNotifier {
   Timer? _peekTimer;
   int _sessionId = 0;
   bool _isDisposed = false;
+  bool _ended = false;
   late GameState _state;
 
   // Sound & Live-Ops Event Callback Hooks
@@ -58,6 +59,18 @@ class GameController extends ChangeNotifier {
   int get movesRemaining => _state.movesRemaining;
   int? get maxMoves => _state.maxMoves;
   bool get isDisposed => _isDisposed;
+  int get sessionId => _sessionId;
+
+  // Listeners and event hooks can synchronously restart or leave the game.
+  bool _isCurrent(int session) => !_ended && session == _sessionId;
+
+  /// Stop immediately on route pop, before Flutter finishes the exit animation.
+  void endSession() {
+    if (_ended) return;
+    _ended = true;
+    _sessionId++;
+    _cancelAllTimers();
+  }
 
   @visibleForTesting
   bool get hasPendingMismatchTimer => _mismatchTimer != null && _mismatchTimer!.isActive;
@@ -76,7 +89,7 @@ class GameController extends ChangeNotifier {
 
   /// Resets the game session, cancels timers, and creates a newly shuffled deck.
   void resetGame() {
-    if (_isDisposed) return;
+    if (_ended) return;
     _sessionId++;
     _cancelAllTimers();
 
@@ -157,11 +170,11 @@ class GameController extends ChangeNotifier {
   }
 
   void _startTimer() {
-    if (_timer == null && _state.status != GameStatus.completed && !_isDisposed) {
+    if (_timer == null && _state.status != GameStatus.completed && !_ended) {
       _state = _state.copyWith(status: GameStatus.playing);
       final currentSession = _sessionId;
       _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
-        if (_isDisposed || _sessionId != currentSession) {
+        if (!_isCurrent(currentSession)) {
           timer.cancel();
           return;
         }
@@ -170,15 +183,16 @@ class GameController extends ChangeNotifier {
 
         // Check Time Limit in Rush Levels
         if (_state.timeLimitSeconds != null && newElapsed >= _state.timeLimitSeconds!) {
-          _timer?.cancel();
-          _timer = null;
+          _cancelAllTimers();
           _state = _state.copyWith(
+            deck: _state.isPeekActive ? _hidePeek() : _state.deck,
+            isPeekActive: false,
             elapsedSeconds: newElapsed,
             status: GameStatus.failed,
             isInputLocked: true,
           );
           notifyListeners();
-          onTimeUp?.call();
+          if (_isCurrent(currentSession)) onTimeUp?.call();
           return;
         }
 
@@ -191,11 +205,12 @@ class GameController extends ChangeNotifier {
 
   /// Handles user card tap interaction.
   void handleCardTap(int index) {
-    if (_isDisposed || _state.isInputLocked || _state.status == GameStatus.completed || _state.status == GameStatus.outOfMoves || _state.status == GameStatus.failed) {
+    if (_ended || _state.isInputLocked || _state.status == GameStatus.completed || _state.status == GameStatus.outOfMoves || _state.status == GameStatus.failed) {
       return;
     }
     if (index < 0 || index >= _state.deck.length) return;
 
+    final currentSession = _sessionId;
     final card = _state.deck[index];
     if (card.isFaceUp || card.isMatched) return;
 
@@ -205,12 +220,14 @@ class GameController extends ChangeNotifier {
       updatedDeck[index] = card.copyWith(iceHitsRemaining: card.iceHitsRemaining - 1);
       _state = _state.copyWith(deck: updatedDeck);
       onFlip?.call();
-      notifyListeners();
+      if (_isCurrent(currentSession)) notifyListeners();
       return;
     }
 
     _startTimer();
+    if (!_isCurrent(currentSession)) return;
     onFlip?.call();
+    if (!_isCurrent(currentSession)) return;
 
     final updatedDeck = List<CardModel>.from(_state.deck);
     updatedDeck[index] = card.copyWith(isFaceUp: true);
@@ -235,7 +252,9 @@ class GameController extends ChangeNotifier {
       );
       notifyListeners();
 
-      _evaluatePairMatch(firstIndex, index, newMoves);
+      if (_isCurrent(currentSession)) {
+        _evaluatePairMatch(firstIndex, index, newMoves);
+      }
     }
   }
 
@@ -264,7 +283,9 @@ class GameController extends ChangeNotifier {
         clearSecondSelection: true,
         status: isCompleted ? GameStatus.completed : GameStatus.playing,
       );
+      final currentSession = _sessionId;
       notifyListeners();
+      if (!_isCurrent(currentSession)) return;
 
       if (isCompleted) {
         onWin?.call();
@@ -279,16 +300,13 @@ class GameController extends ChangeNotifier {
       final currentSession = _sessionId;
       _state = _state.copyWith(isInputLocked: true);
       notifyListeners();
+      if (!_isCurrent(currentSession)) return;
       onMismatch?.call();
-
-      // Guard: do not schedule a timer if onMismatch callback reset or disposed the controller
-      if (_isDisposed || _sessionId != currentSession) {
-        return;
-      }
+      if (!_isCurrent(currentSession)) return;
 
       _mismatchTimer?.cancel();
       _mismatchTimer = Timer(Duration(milliseconds: mismatchDelayMs), () {
-        if (_isDisposed || _sessionId != currentSession) return;
+        if (!_isCurrent(currentSession)) return;
         _mismatchTimer = null;
 
         final resetDeck = List<CardModel>.from(_state.deck);
@@ -306,7 +324,7 @@ class GameController extends ChangeNotifier {
             status: GameStatus.outOfMoves,
           );
           notifyListeners();
-          onOutOfMoves?.call();
+          if (_isCurrent(currentSession)) onOutOfMoves?.call();
         } else {
           _state = _state.copyWith(
             deck: resetDeck,
@@ -324,21 +342,22 @@ class GameController extends ChangeNotifier {
 
   /// Adds extra moves to continue playing (from Rewarded Ad or Store Coins)
   void addExtraMoves(int extraMoves) {
-    if (_isDisposed) return;
+    if (_ended) return;
     if (_state.maxMoves != null) {
       _state = _state.copyWith(
         maxMoves: _state.maxMoves! + extraMoves,
         status: GameStatus.playing,
         isInputLocked: false,
       );
+      final currentSession = _sessionId;
       _startTimer();
-      notifyListeners();
+      if (_isCurrent(currentSession)) notifyListeners();
     }
   }
 
   /// Peek Booster: Reveals all unrevealed cards for 2.5 seconds
   void applyPeekBooster() {
-    if (_state.isInputLocked || _state.status == GameStatus.completed || _isDisposed) return;
+    if (_state.isInputLocked || _state.status == GameStatus.completed || _ended) return;
 
     final peekDeck = _state.deck.map((card) {
       if (!card.isMatched) {
@@ -348,26 +367,29 @@ class GameController extends ChangeNotifier {
     }).toList();
 
     _state = _state.copyWith(deck: peekDeck, isPeekActive: true, isInputLocked: true);
-    notifyListeners();
-
     final currentSession = _sessionId;
     _peekTimer?.cancel();
     _peekTimer = Timer(const Duration(milliseconds: 2500), () {
-      if (_isDisposed || _sessionId != currentSession) return;
+      if (!_isCurrent(currentSession)) return;
       _peekTimer = null;
 
-      final unpeekDeck = _state.deck.map((card) {
-        return card.copyWith(isPeekRevealed: false);
-      }).toList();
-
-      _state = _state.copyWith(deck: unpeekDeck, isPeekActive: false, isInputLocked: false);
+      _state = _state.copyWith(
+        deck: _hidePeek(),
+        isPeekActive: false,
+        isInputLocked: false,
+      );
       notifyListeners();
     });
+    // Register first so a restart inside a listener cancels this timer too.
+    notifyListeners();
   }
+
+  List<CardModel> _hidePeek() =>
+      _state.deck.map((card) => card.copyWith(isPeekRevealed: false)).toList();
 
   /// Freeze / +Moves Booster: Adds +3 extra moves
   void applyFreezeBooster() {
-    if (_isDisposed) return;
+    if (_ended) return;
     if (_state.maxMoves != null) {
       _state = _state.copyWith(maxMoves: _state.maxMoves! + 3);
       notifyListeners();
@@ -376,7 +398,7 @@ class GameController extends ChangeNotifier {
 
   /// Magic Wand Booster: Instantly matches 1 random unmatched pair
   void applyWandBooster() {
-    if (_isDisposed || _state.isInputLocked || _state.status == GameStatus.completed) return;
+    if (_ended || _state.isInputLocked || _state.status == GameStatus.completed) return;
 
     // Find first unmatched pair key
     String? targetKey;
@@ -410,7 +432,9 @@ class GameController extends ChangeNotifier {
         clearSecondSelection: true,
         status: isCompleted ? GameStatus.completed : GameStatus.playing,
       );
+      final currentSession = _sessionId;
       notifyListeners();
+      if (!_isCurrent(currentSession)) return;
 
       if (isCompleted) {
         onWin?.call();
@@ -422,7 +446,7 @@ class GameController extends ChangeNotifier {
 
   /// Shuffle Booster: Reshuffles remaining unmatched cards
   void applyShuffleBooster() {
-    if (_isDisposed || _state.isInputLocked || _state.status == GameStatus.completed) return;
+    if (_ended || _state.isInputLocked || _state.status == GameStatus.completed) return;
 
     final unmatchedCards = _state.deck.where((c) => !c.isMatched).toList();
     unmatchedCards.shuffle(_random);
@@ -441,9 +465,8 @@ class GameController extends ChangeNotifier {
 
   @override
   void dispose() {
+    endSession();
     _isDisposed = true;
-    _sessionId++;
-    _cancelAllTimers();
     super.dispose();
   }
 
