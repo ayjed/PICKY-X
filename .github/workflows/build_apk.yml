@@ -1,80 +1,100 @@
-name: Build Picky X APK & Release Bundle
+name: Android checks and signed artifacts
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [main, master]
   pull_request:
-    branches: [ main, master ]
-  workflow_dispatch: # Allows manual trigger from GitHub UI
+    branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      build_release:
+        description: Build signed artifacts from an approved protected version tag
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
 
 jobs:
-  build:
-    name: Build Release APK & AAB
+  validate:
+    name: Flutter analysis, tests and debug APK
     runs-on: ubuntu-latest
-
+    timeout-minutes: 35
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Java 17
-        uses: actions/setup-java@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          distribution: 'temurin'
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
           java-version: '17'
-          cache: 'gradle'
-
-      - name: Setup Flutter SDK
-        uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           flutter-version: '3.24.x'
-          channel: 'stable'
-          cache: true
+          channel: stable
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze --no-pub
+      - run: flutter test --no-pub --reporter expanded
+      - run: flutter build apk --debug --no-pub
+      - name: Verify unsigned release attempts are rejected
+        working-directory: android
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/signing-check.log"
+          if bash gradlew :app:preReleaseBuild --console=plain > "$log" 2>&1; then
+            echo "::error::Expected missing signing credentials to block release"
+            exit 1
+          fi
+          grep -F 'Release builds require production signing credentials' "$log"
 
-      - name: Install dependencies
-        run: flutter pub get
-
-      - name: Run static analysis
-        run: flutter analyze
-
-      - name: Run automated unit & widget tests
-        run: flutter test
-
-      - name: Configure Production Signing Keystore
+  release:
+    name: Signed Android APK and AAB
+    needs: validate
+    if: >-
+      github.repository == 'ayjed/PICKY-X' &&
+      github.event_name == 'workflow_dispatch' && inputs.build_release &&
+      github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') &&
+      github.ref_protected
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          flutter-version: '3.24.x'
+          channel: stable
+      - run: flutter pub get --enforce-lockfile
+      - name: Build with the protected upload key
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
         run: |
-          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ] || [ -z "$STORE_PASSWORD" ]; then
-            echo "::error::Missing required production signing secrets (KEYSTORE_BASE64, KEY_ALIAS, KEY_PASSWORD, STORE_PASSWORD)."
-            echo "::error::Release builds require the production upload keystore. Refusing to build unsigned or debug-substituted release packages."
-            exit 1
-          fi
-          echo "Production keystore secret detected. Configuring release signing..."
-          echo "$KEYSTORE_BASE64" | base64 --decode > android/app/upload-keystore.jks
-          cat <<EOF > android/key.properties
-          keyAlias=$KEY_ALIAS
-          keyPassword=$KEY_PASSWORD
-          storeFile=upload-keystore.jks
-          storePassword=$STORE_PASSWORD
-          EOF
-          echo "Production signing credentials configured successfully."
-
-      - name: Build Release APK
-        run: flutter build apk --release
-
-      - name: Build Release Android App Bundle (AAB)
-        run: flutter build appbundle --release
-
-      - name: Upload Release APK Artifact
-        uses: actions/upload-artifact@v4
+          set -euo pipefail
+          umask 077
+          : "${KEYSTORE_BASE64:?Missing upload key}" "${KEY_ALIAS:?Missing key alias}"
+          : "${KEY_PASSWORD:?Missing key password}" "${STORE_PASSWORD:?Missing store password}"
+          export PICKYX_KEYSTORE="$RUNNER_TEMP/upload-keystore.jks"
+          trap 'rm -f -- "$PICKYX_KEYSTORE"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$PICKYX_KEYSTORE"
+          unset KEYSTORE_BASE64
+          flutter build apk --release --no-pub
+          flutter build appbundle --release --no-pub
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: PickyX-Release-APK
           path: build/app/outputs/flutter-apk/app-release.apk
-
-      - name: Upload Release AAB Artifact
-        uses: actions/upload-artifact@v4
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: PickyX-Release-AAB
           path: build/app/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
